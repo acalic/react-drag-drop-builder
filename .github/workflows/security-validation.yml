@@ -1,0 +1,63 @@
+name: Security validation
+on:
+  pull_request:
+  push:
+    branches: ['security/**']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - run: yarn install --frozen-lockfile --ignore-scripts --non-interactive
+      - run: yarn lint
+      - run: yarn test --runInBand
+      - run: yarn build
+      - name: Smoke test the built editor in Chrome
+        run: |
+          yarn preview --host 127.0.0.1 --port 4173 --strictPort &
+          server=$!
+          trap 'kill "$server" || true' EXIT
+          curl --retry 12 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:4173/ -o /dev/null
+          google-chrome --headless --disable-gpu --virtual-time-budget=5000 --dump-dom http://127.0.0.1:4173/ > "$RUNNER_TEMP/editor.html"
+          for label in 'Text Block' 'Image Block' 'Drag and drop blocks here'; do
+            grep -Fq "$label" "$RUNNER_TEMP/editor.html"
+          done
+      - name: Audit locked npm versions
+        if: always() && !cancelled()
+        run: |
+          node --input-type=module <<'NODE'
+          import { readFileSync } from 'node:fs'
+          const lock = readFileSync('yarn.lock', 'utf8')
+          const packages = new Map()
+          for (const entry of lock.split(/\n{2,}/)) {
+            if (!entry.trim() || entry.startsWith('#')) continue
+            const name = entry.match(/^"?((?:@[^/]+\/)?[^@"]+)@/)?.[1]
+            const version = entry.match(/^  version "([^"]+)"/m)?.[1]
+            if (!name || !version) throw Error('Expected Yarn Classic registry entries')
+            if (!packages.has(name)) packages.set(name, new Set())
+            packages.get(name).add(version)
+          }
+          if (!packages.has('vite')) throw Error('Incomplete dependency inventory')
+          const payload = Object.fromEntries([...packages].map(([key, versions]) => [key, [...versions]]))
+          const response = await fetch('https://registry.npmjs.org/-/npm/v1/security/advisories/bulk', {
+            method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload)
+          })
+          if (!response.ok) throw Error('Audit unavailable: ' + response.status)
+          const report = await response.json()
+          console.log('Audited packages:', packages.size)
+          for (const [name, advisories] of Object.entries(report)) {
+            for (const { severity, url } of advisories) {
+              console.log(name, severity, url)
+              if (['high', 'critical'].includes(severity)) process.exitCode = 1
+            }
+          }
+          NODE
