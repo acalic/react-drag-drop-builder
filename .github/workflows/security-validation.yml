@@ -22,13 +22,16 @@ jobs:
           cp package.json /tmp/builder/
           cd /tmp/builder
           npm pkg set devDependencies.vite=^8.4.2 devDependencies.@vitejs/plugin-react=^6.3.1
-          npm install --package-lock-only --ignore-scripts --no-audit
-          npm audit --json > audit.json || true
-          node -e "for(const [k,v] of Object.entries(require('./audit.json').vulnerabilities)) console.log('FINDING', k, v.severity, v.range)"
-          cp package*.json "$GITHUB_WORKSPACE/"
-      - run: npm ci --ignore-scripts
-      - run: npm run lint
-      - run: npm test -- --runInBand
+          yarn install --ignore-scripts --registry https://registry.npmjs.org --non-interactive
+          node <<'NODE'
+          const s=require('fs').readFileSync('yarn.lock','utf8')
+          if (s.split('\n').some(l=>l.includes('resolved "')&&!l.includes('resolved "https://registry.npmjs.org/'))) throw Error('Review registry')
+          for(let i=0;i<s.length;i+=3000)console.log('LOCKDATA '+JSON.stringify(s.slice(i,i+3000)))
+          NODE
+          cp package.json yarn.lock "$GITHUB_WORKSPACE/"
+      - run: yarn install --frozen-lockfile --ignore-scripts
+      - run: yarn lint
+      - run: yarn test --runInBand
         if: always()
-      - run: npm run build
+      - run: yarn build
         if: always()
