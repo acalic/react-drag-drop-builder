@@ -21,6 +21,16 @@ jobs:
       - run: yarn lint
       - run: yarn test --runInBand
       - run: yarn build
+      - name: Smoke test the built editor in Chrome
+        run: |
+          yarn preview --host 127.0.0.1 --port 4173 --strictPort &
+          server=$!
+          trap 'kill "$server" || true' EXIT
+          curl --retry 12 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:4173/ -o /dev/null
+          google-chrome --headless --disable-gpu --virtual-time-budget=5000 --dump-dom http://127.0.0.1:4173/ > "$RUNNER_TEMP/editor.html"
+          for label in 'Text Block' 'Image Block' 'Drag and drop blocks here'; do
+            grep -Fq "$label" "$RUNNER_TEMP/editor.html"
+          done
       - name: Audit locked npm versions
         if: always() && !cancelled()
         run: |
